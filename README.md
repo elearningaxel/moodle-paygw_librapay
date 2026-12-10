@@ -30,7 +30,7 @@ A Moodle payment gateway plugin for [LibraPay](https://www.librapay.ro/) (Libra 
 
 ```bash
 cd /path/to/moodle
-git clone https://github.com/axelelearning/moodle-paygw_librapay.git payment/gateway/librapay
+git clone https://github.com/elearningaxel/moodle-paygw_librapay.git payment/gateway/librapay
 ```
 
 ## Configuration
@@ -94,7 +94,7 @@ All data handling is GDPR compliant. See `classes/privacy/provider.php` for deta
 
 ## Support
 
-- **Issues**: [GitHub Issues](https://github.com/axelelearning/moodle-paygw_librapay/issues)
+- **Issues**: [GitHub Issues](https://github.com/elearningaxel/moodle-paygw_librapay/issues)
 - **Documentation**: [Moodle Docs](https://docs.moodle.org/en/Payment_gateways)
 
 ## License
