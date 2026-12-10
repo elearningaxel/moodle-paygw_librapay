@@ -181,6 +181,7 @@ final class librapay_helper_test extends \advanced_testcase {
     public function test_complete_order_keeps_the_order_open_when_delivery_fails(): void {
         global $DB;
 
+        $this->preventResetByRollback();
         $transaction = $this->create_pending_transaction('100000000004');
         $DB->delete_records('enrol', ['id' => $this->instanceid]);
         $sink = $this->redirectMessages();
