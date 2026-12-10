@@ -94,39 +94,21 @@ if (!$librapayhelper->validate_response_psign($response)) {
     exit;
 }
 
-// Update transaction status if changed.
-$newaction = $response['ACTION'] ?? '';
-if ($transaction->action !== $newaction) {
-    $transaction->action = $newaction;
-    $transaction->rc = $response['RC'] ?? '';
-    $transaction->message = $response['MESSAGE'] ?? '';
-    $transaction->rrn = $response['RRN'] ?? '';
-    $transaction->intref = $response['INT_REF'] ?? '';
-    $transaction->approval = $response['APPROVAL'] ?? '';
-    $DB->update_record('paygw_librapay_transactions', $transaction);
-}
+// Notifications are sent from here, so the page needs a context.
+$PAGE->set_context(context_system::instance());
 
-// If payment is now approved and hasn't been delivered yet, deliver it.
-if ($librapayhelper->is_payment_approved($response)) {
-    // Check if payment was already delivered by looking for a record in the payments table.
-    $paymentexists = $DB->record_exists('payments', [
-        'component' => $transaction->component,
-        'paymentarea' => $transaction->paymentarea,
-        'itemid' => $transaction->itemid,
-        'userid' => $transaction->userid,
-        'gateway' => 'librapay',
-    ]);
-
-    if (!$paymentexists) {
-        // Deliver the order.
-        $librapayhelper->deliver_order(
-            $transaction->component,
-            $transaction->paymentarea,
-            $transaction->itemid,
-            $transaction->userid,
-            $transaction->amount
-        );
+// The browser BACKREF may have completed this order already; the helper delivers only once.
+try {
+    if ($librapayhelper->is_payment_approved($response)) {
+        $librapayhelper->complete_order($transaction, $response);
+    } else {
+        $librapayhelper->fail_order($transaction, $response);
     }
+} catch (moodle_exception $e) {
+    // Lock timeout or delivery failure: answer without "1" so LibraPay sends the IPN again.
+    debugging('LibraPay IPN for order ' . $transaction->orderid . ' not completed: ' . $e->getMessage(), DEBUG_DEVELOPER);
+    http_response_code(503);
+    exit;
 }
 
 // Acknowledge receipt to LibraPay.

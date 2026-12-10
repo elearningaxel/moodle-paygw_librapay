@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.4] - 2026-12-10
+
+### Fixed
+- An order could be delivered twice: when the IPN arrived before the browser returned, the IPN delivered
+  but left the transaction pending, so the return page recorded a second payment and delivered again
+- The IPN skipped delivery when the same user had paid for the same item before, because it looked for
+  any earlier LibraPay payment instead of this order
+- The IPN and the return page now complete an order through one helper, under a lock per order and in one
+  database transaction: the first one records the payment, delivers and notifies, the other does nothing
+- A declined payment is recorded and notified once, even when both callbacks report it
+- When the lock cannot be taken or delivery fails, the IPN answers without "1" so LibraPay sends it again
+
+### Added
+- PHPUnit tests for completing and failing an order
+- LICENSE file (GNU GPL v3)
+
 ## [1.0.3] - 2026-01-27
 
 ### Fixed

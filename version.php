@@ -24,8 +24,8 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version   = 2026012702;
-$plugin->release   = '1.0.3';
+$plugin->version   = 2026121000;
+$plugin->release   = '1.0.4';
 $plugin->requires  = 2022112809;
 $plugin->component = 'paygw_librapay';
 $plugin->maturity  = MATURITY_STABLE;

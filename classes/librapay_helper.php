@@ -39,6 +39,18 @@ class librapay_helper {
     /** @var string Live environment URL */
     const URL_LIVE = 'https://secure.librapay.ro/pay_auth.php';
 
+    /** @var string Transaction waiting for the LibraPay answer */
+    const STATUS_PENDING = 'pending';
+
+    /** @var string Transaction paid and delivered */
+    const STATUS_COMPLETED = 'completed';
+
+    /** @var string Transaction declined or failed */
+    const STATUS_FAILED = 'failed';
+
+    /** @var int Seconds to wait for the order lock held by a concurrent callback */
+    const LOCK_TIMEOUT = 20;
+
     /** @var object Gateway configuration */
     private $config;
 
@@ -368,6 +380,148 @@ class librapay_helper {
             'librapay'
         );
         helper::deliver_order($component, $paymentarea, $itemid, $paymentid, $userid);
+    }
+
+    /**
+     * Complete an approved order exactly once.
+     *
+     * LibraPay answers twice for every order: the browser BACKREF (process.php) and the
+     * server IPN (ipn.php), in either order and sometimes at the same moment. Both call
+     * this method. A lock per order serialises them and the stored status decides: the
+     * first caller records the payment, delivers and notifies; any later caller does nothing.
+     *
+     * @param \stdClass $transaction Row from paygw_librapay_transactions
+     * @param array $response LibraPay response data, already signature checked
+     * @return bool True when this call completed the order, false when it was already completed
+     */
+    public function complete_order(\stdClass $transaction, array $response): bool {
+        global $DB;
+
+        $lock = $this->acquire_order_lock($transaction->orderid);
+        try {
+            $current = $DB->get_record('paygw_librapay_transactions', ['id' => $transaction->id], '*', MUST_EXIST);
+            if ($current->status === self::STATUS_COMPLETED) {
+                return false;
+            }
+            $this->mark_completed_and_deliver($current, $response);
+        } finally {
+            $lock->release();
+        }
+
+        $this->notify_user((int) $current->userid, 'successful', $this->build_notification_data($current, $response));
+        return true;
+    }
+
+    /**
+     * Record a declined or failed answer exactly once.
+     *
+     * Only a pending transaction changes; a completed or already failed one is left as it is,
+     * so the user is told about a failure once even when both callbacks report it.
+     *
+     * @param \stdClass $transaction Row from paygw_librapay_transactions
+     * @param array $response LibraPay response data, already signature checked
+     * @return bool True when this call marked the transaction failed
+     */
+    public function fail_order(\stdClass $transaction, array $response): bool {
+        global $DB;
+
+        $lock = $this->acquire_order_lock($transaction->orderid);
+        try {
+            $current = $DB->get_record('paygw_librapay_transactions', ['id' => $transaction->id], '*', MUST_EXIST);
+            $changed = $current->status === self::STATUS_PENDING;
+            if ($changed) {
+                $this->apply_response($current, $response);
+                $current->status = self::STATUS_FAILED;
+                $DB->update_record('paygw_librapay_transactions', $current);
+            }
+        } finally {
+            $lock->release();
+        }
+
+        if ($changed) {
+            $this->notify_user((int) $current->userid, 'failed', $this->build_notification_data($current, $response));
+        }
+        return $changed;
+    }
+
+    /**
+     * Build the data used by the payment notification strings.
+     *
+     * @param \stdClass $transaction Row from paygw_librapay_transactions
+     * @param array $response LibraPay response data
+     * @return array
+     */
+    public function build_notification_data(\stdClass $transaction, array $response): array {
+        $successurl = helper::get_success_url($transaction->component, $transaction->paymentarea, (int) $transaction->itemid);
+
+        return [
+            'amount' => number_format((float) $transaction->amount, 2),
+            'currency' => 'RON',
+            'description' => $response['DESC'] ?? '',
+            'orderid' => $transaction->orderid,
+            'url' => $successurl->out(false),
+        ];
+    }
+
+    /**
+     * Store the answer, mark the transaction completed and deliver, all in one database transaction.
+     *
+     * If saving the payment or the delivery fails, nothing is kept and the order stays open,
+     * so the next callback (LibraPay retries the IPN) can complete it.
+     *
+     * @param \stdClass $current Transaction row read under the order lock
+     * @param array $response LibraPay response data
+     */
+    private function mark_completed_and_deliver(\stdClass $current, array $response): void {
+        global $DB;
+
+        $dbtransaction = $DB->start_delegated_transaction();
+        try {
+            $this->apply_response($current, $response);
+            $current->status = self::STATUS_COMPLETED;
+            $DB->update_record('paygw_librapay_transactions', $current);
+            $this->deliver_order(
+                $current->component,
+                $current->paymentarea,
+                (int) $current->itemid,
+                (int) $current->userid,
+                (float) $current->amount
+            );
+            $dbtransaction->allow_commit();
+        } catch (\Throwable $e) {
+            $dbtransaction->rollback($e);
+        }
+    }
+
+    /**
+     * Copy the LibraPay answer fields onto a transaction row.
+     *
+     * @param \stdClass $transaction Transaction row
+     * @param array $response LibraPay response data
+     */
+    private function apply_response(\stdClass $transaction, array $response): void {
+        $transaction->action = $response['ACTION'] ?? '';
+        $transaction->rc = $response['RC'] ?? '';
+        $transaction->message = $response['MESSAGE'] ?? '';
+        $transaction->rrn = $response['RRN'] ?? '';
+        $transaction->intref = $response['INT_REF'] ?? '';
+        $transaction->approval = $response['APPROVAL'] ?? '';
+    }
+
+    /**
+     * Take the lock for one order, waiting for a concurrent callback to finish.
+     *
+     * @param string $orderid LibraPay order id
+     * @return \core\lock\lock
+     * @throws \moodle_exception When the lock cannot be taken in time
+     */
+    private function acquire_order_lock(string $orderid): \core\lock\lock {
+        $factory = \core\lock\lock_config::get_lock_factory('paygw_librapay');
+        $lock = $factory->get_lock('order_' . $orderid, self::LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        return $lock;
     }
 
     /**

@@ -71,37 +71,19 @@ if (
     );
 }
 
-// Look up pending transaction from database using ORDER ID and token.
-$pending = $DB->get_record('paygw_librapay_transactions', [
+// Look up the transaction using ORDER ID and token, whatever its status: the IPN may have completed it already.
+$transaction = $DB->get_record('paygw_librapay_transactions', [
     'orderid' => $response['ORDER'],
     'token' => $token,
-    'status' => 'pending',
 ]);
 
-if (!$pending) {
-    // Check if already processed.
-    $existing = $DB->get_record('paygw_librapay_transactions', [
-        'orderid' => $response['ORDER'],
-        'status' => 'completed',
-    ]);
-    if ($existing) {
-        redirect(
-            new moodle_url('/'),
-            get_string('transactionalreadyprocessed', 'paygw_librapay'),
-            null,
-            \core\output\notification::NOTIFY_WARNING
-        );
-    }
-    redirect(
-        new moodle_url('/'),
-        get_string('sessionmismatch', 'paygw_librapay'),
-        null,
-        \core\output\notification::NOTIFY_ERROR
-    );
-}
-
-// Verify the request parameters match the pending transaction.
-if ($pending->component !== $component || $pending->paymentarea !== $paymentarea || (int)$pending->itemid !== $itemid) {
+// Verify the request parameters match the transaction.
+if (
+    !$transaction ||
+    $transaction->component !== $component ||
+    $transaction->paymentarea !== $paymentarea ||
+    (int)$transaction->itemid !== $itemid
+) {
     redirect(
         new moodle_url('/'),
         get_string('sessionmismatch', 'paygw_librapay'),
@@ -124,47 +106,26 @@ if (!$librapayhelper->validate_response_psign($response)) {
     );
 }
 
-// Update transaction record with response data.
-$pending->action = $response['ACTION'] ?? '';
-$pending->rc = $response['RC'] ?? '';
-$pending->message = $response['MESSAGE'] ?? '';
-$pending->rrn = $response['RRN'] ?? '';
-$pending->intref = $response['INT_REF'] ?? '';
-$pending->approval = $response['APPROVAL'] ?? '';
-
-// Get success URL for notifications.
-$successurl = helper::get_success_url($component, $paymentarea, $itemid);
-
-// Build notification data.
-$notificationdata = [
-    'amount' => number_format($pending->amount, 2),
-    'currency' => 'RON',
-    'description' => $response['DESC'] ?? '',
-    'orderid' => $pending->orderid,
-    'url' => $successurl->out(false),
-];
-
 // Check if payment was approved.
 if ($librapayhelper->is_payment_approved($response)) {
-    // Payment successful - mark as completed and deliver the order.
-    $pending->status = 'completed';
-    $DB->update_record('paygw_librapay_transactions', $pending);
+    // Completes, delivers and notifies only if the IPN has not done it already.
+    $librapayhelper->complete_order($transaction, $response);
 
-    // Deliver the order to the user.
-    $librapayhelper->deliver_order($component, $paymentarea, $itemid, $pending->userid, $pending->amount);
-
-    // Send success notification to user.
-    $librapayhelper->notify_user($pending->userid, 'successful', $notificationdata);
-
-    // Redirect to success URL.
+    // Either way the order is paid and delivered: send the user to it.
+    $successurl = helper::get_success_url($component, $paymentarea, $itemid);
     redirect($successurl, get_string('paymentsuccessful', 'paygw_librapay'), 0, 'success');
 } else {
-    // Payment failed - mark as failed.
-    $pending->status = 'failed';
-    $DB->update_record('paygw_librapay_transactions', $pending);
+    if ($transaction->status === librapay_helper::STATUS_COMPLETED) {
+        redirect(
+            new moodle_url('/'),
+            get_string('transactionalreadyprocessed', 'paygw_librapay'),
+            null,
+            \core\output\notification::NOTIFY_WARNING
+        );
+    }
 
-    // Send failure notification to user.
-    $librapayhelper->notify_user($pending->userid, 'failed', $notificationdata);
+    // Marks the transaction failed and notifies only if it is still pending.
+    $librapayhelper->fail_order($transaction, $response);
 
     // Map common error codes to user-friendly messages.
     $errormessage = $response['MESSAGE'] ?? get_string('paymentfailed', 'paygw_librapay');
